@@ -24,6 +24,45 @@ const SIMPLE_UPLOAD_MAX_BYTES = 90 * 1024 * 1024;
 /** Soft guidance for clients — R2 multipart supports up to 10k parts. */
 const MULTIPART_PART_MAX_BYTES = 90 * 1024 * 1024;
 
+/**
+ * HTML decks (e.g. offline practice packs with inlined base64 clips) must run scripts + Blob
+ * URLs, but must NOT share Vybe's origin/cookies. CSP sandbox without allow-same-origin gives
+ * a unique opaque origin even on top-level /api/objects/... navigation.
+ */
+const HTML_VIEW_CSP =
+	"sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
+
+function extensionOf(name: string): string {
+	const base = name.split("/").pop() || name;
+	const i = base.lastIndexOf(".");
+	return i >= 0 ? base.slice(i + 1).toLowerCase() : "";
+}
+
+function isHtmlObject(key: string, contentType: string | null | undefined, originalName?: string): boolean {
+	const type = (contentType || "").toLowerCase().split(";")[0].trim();
+	if (type === "text/html" || type === "application/xhtml+xml") return true;
+	const ext = extensionOf(originalName || key);
+	return ext === "html" || ext === "htm";
+}
+
+function normalizeUploadContentType(rawType: string | null | undefined, keyOrName: string): string {
+	const type = (rawType || "").trim();
+	if (isHtmlObject(keyOrName, type, keyOrName)) return "text/html; charset=utf-8";
+	if (type) return type;
+	const ext = extensionOf(keyOrName);
+	if (ext === "mp4" || ext === "m4v") return "video/mp4";
+	if (ext === "webm") return "video/webm";
+	if (ext === "mkv") return "video/x-matroska";
+	if (ext === "jpg" || ext === "jpeg") return "image/jpeg";
+	if (ext === "png") return "image/png";
+	if (ext === "gif") return "image/gif";
+	if (ext === "webp") return "image/webp";
+	if (ext === "svg") return "image/svg+xml";
+	if (ext === "json") return "application/json";
+	if (ext === "txt" || ext === "md") return "text/plain; charset=utf-8";
+	return "application/octet-stream";
+}
+
 function json(data: unknown, status = 200): Response {
 	return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
@@ -216,7 +255,9 @@ async function uploadObject(request: Request, env: Env): Promise<Response> {
 	}
 
 	const put = await env.MEDIA.put(key, file.stream(), {
-		httpMetadata: { contentType: file.type || "application/octet-stream" },
+		httpMetadata: {
+			contentType: normalizeUploadContentType(file.type, file.name || key),
+		},
 		customMetadata: { originalName: file.name },
 	});
 
@@ -242,14 +283,14 @@ async function multipartCreate(request: Request, env: Env): Promise<Response> {
 	if (!key) return badRequest("key is required");
 	if (isReservedKey(key)) return badRequest("Reserved key");
 
-	const contentType =
-		typeof body.contentType === "string" && body.contentType
-			? body.contentType
-			: "application/octet-stream";
 	const originalName =
 		typeof body.originalName === "string" && body.originalName.trim()
 			? body.originalName.trim()
 			: key.split("/").pop() || key;
+	const contentType = normalizeUploadContentType(
+		typeof body.contentType === "string" ? body.contentType : "",
+		originalName || key,
+	);
 
 	const upload = await env.MEDIA.createMultipartUpload(key, {
 		httpMetadata: { contentType },
@@ -356,6 +397,35 @@ async function multipartAbort(request: Request, env: Env): Promise<Response> {
 	}
 }
 
+function applyObjectResponseHeaders(
+	headers: Headers,
+	object: R2Object,
+	filename: string,
+	opts?: { rangeLength?: number; rangeOffset?: number; totalSize?: number },
+): void {
+	object.writeHttpMetadata(headers);
+	headers.set("etag", object.httpEtag);
+	headers.set("Accept-Ranges", "bytes");
+	headers.set("Cache-Control", "private, max-age=60");
+	headers.set("Content-Disposition", `inline; filename="${filename.replaceAll('"', "")}"`);
+	headers.set("X-Content-Type-Options", "nosniff");
+
+	const storedType = object.httpMetadata?.contentType ?? null;
+	const html = isHtmlObject(object.key, storedType, filename);
+	if (html) {
+		headers.set("Content-Type", "text/html; charset=utf-8");
+		headers.set("Content-Security-Policy", HTML_VIEW_CSP);
+	}
+
+	if (opts?.rangeLength != null && opts.rangeOffset != null && opts.totalSize != null) {
+		const end = opts.rangeOffset + opts.rangeLength - 1;
+		headers.set("Content-Range", `bytes ${opts.rangeOffset}-${end}/${opts.totalSize}`);
+		headers.set("Content-Length", String(opts.rangeLength));
+	} else if (opts?.totalSize != null) {
+		headers.set("Content-Length", String(opts.totalSize));
+	}
+}
+
 async function getObject(request: Request, env: Env, session: Session, key: string): Promise<Response> {
 	if (isReservedKey(key)) return notFound("Object not found");
 	if (session.role === "friend" && !session.objectKeys.includes(key)) {
@@ -372,14 +442,11 @@ async function getObject(request: Request, env: Env, session: Session, key: stri
 		const object = await env.MEDIA.get(key, { range });
 		if (!object) return notFound("Object not found");
 		const headers = new Headers();
-		object.writeHttpMetadata(headers);
-		headers.set("etag", object.httpEtag);
-		headers.set("Accept-Ranges", "bytes");
-		headers.set("Cache-Control", "private, max-age=60");
-		headers.set("Content-Disposition", `inline; filename="${filename.replaceAll('"', "")}"`);
-		const end = range.offset + range.length - 1;
-		headers.set("Content-Range", `bytes ${range.offset}-${end}/${head.size}`);
-		headers.set("Content-Length", String(range.length));
+		applyObjectResponseHeaders(headers, object, filename, {
+			rangeOffset: range.offset,
+			rangeLength: range.length,
+			totalSize: head.size,
+		});
 		return new Response(object.body, { status: 206, headers });
 	}
 
@@ -387,12 +454,7 @@ async function getObject(request: Request, env: Env, session: Session, key: stri
 	if (!object) return notFound("Object not found");
 
 	const headers = new Headers();
-	object.writeHttpMetadata(headers);
-	headers.set("etag", object.httpEtag);
-	headers.set("Accept-Ranges", "bytes");
-	headers.set("Cache-Control", "private, max-age=60");
-	headers.set("Content-Disposition", `inline; filename="${filename.replaceAll('"', "")}"`);
-	headers.set("Content-Length", String(head.size));
+	applyObjectResponseHeaders(headers, object, filename, { totalSize: head.size });
 	return new Response(object.body, { status: 200, headers });
 }
 

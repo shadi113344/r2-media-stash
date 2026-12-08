@@ -24,6 +24,13 @@ Friend passwords are **not** Wrangler secrets — the owner sets them in the Fri
 3. Owner adds a friend (name + unique password + assigned files)
 4. Friend opens https://vybe.mottazen.com, enters their password, and only sees assigned files
 
+## HTML decks / offline packs
+
+Uploaded `.html` / `.htm` files open with **Open** in a sandboxed viewer (blob URL + iframe without `allow-same-origin`). Direct `/api/objects/...` HTML responses use `Content-Type: text/html` and a CSP `sandbox` (also without `allow-same-origin`) so deck scripts cannot read Vybe session cookies.
+
+- **Inlined media** (e.g. base64 in `window.CLIPS` decoded to Blob URLs) works when opening the HTML alone.
+- **Relative media** such as `clips/foo.mp4` next to the HTML will not resolve in the viewer — either embed the media in the HTML, or upload/host those files under URLs the deck can reach.
+
 ## Local
 
 ```bash

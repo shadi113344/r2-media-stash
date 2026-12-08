@@ -80,8 +80,12 @@ const VIDEO_EXT = new Set([
 	"3gp",
 ]);
 const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg"]);
+const HTML_EXT = new Set(["html", "htm"]);
 /** Extensions that Chromium/Firefox commonly refuse or struggle with in <video>. */
 const RISKY_VIDEO_EXT = new Set(["mkv", "avi", "mpeg", "mpg"]);
+
+/** Blob URL for the HTML currently shown in the player (revoked on close). */
+let htmlBlobUrl = null;
 
 function setStatus(el, message, kind = "") {
 	el.textContent = message;
@@ -111,8 +115,9 @@ function extOf(name) {
 }
 
 function kindOf(obj) {
-	const type = (obj.contentType || "").toLowerCase();
+	const type = (obj.contentType || "").toLowerCase().split(";")[0].trim();
 	const ext = extOf(obj.name || obj.key);
+	if (type === "text/html" || type === "application/xhtml+xml" || HTML_EXT.has(ext)) return "html";
 	if (type.startsWith("image/") || IMAGE_EXT.has(ext)) return "image";
 	if (type.startsWith("video/") || VIDEO_EXT.has(ext)) return "video";
 	return "file";
@@ -142,9 +147,10 @@ function typeLabel(obj) {
 }
 
 function glyphFor(obj) {
+	const kind = kindOf(obj);
+	if (kind === "html") return "HTML";
 	const ext = extOf(obj.name || obj.key);
 	if (ext) return ext.slice(0, 4);
-	const kind = kindOf(obj);
 	if (kind === "video") return "VID";
 	if (kind === "image") return "IMG";
 	return "FILE";
@@ -158,6 +164,16 @@ function glyphFor(obj) {
 function playability(obj) {
 	const kind = kindOf(obj);
 	if (kind === "image") return { mode: "image", label: "View", badge: null, note: null };
+	if (kind === "html") {
+		return {
+			mode: "html",
+			label: "Open",
+			badge: null,
+			note:
+				"Opens in a sandboxed viewer. Self-contained decks with inlined videos work as-is. " +
+				"Relative media (e.g. clips/foo.mp4 next to the HTML) will not resolve here — upload an offline pack that embeds media, or host those files separately.",
+		};
+	}
 	if (kind !== "video") return { mode: "file", label: "Open", badge: null, note: null };
 
 	const type = (obj.contentType || "").toLowerCase();
@@ -463,8 +479,9 @@ class UploadController {
 	}
 
 	guessContentType(file) {
-		if (file.type) return file.type;
 		const ext = extOf(file.name);
+		if (HTML_EXT.has(ext)) return "text/html; charset=utf-8";
+		if (file.type) return file.type;
 		if (ext === "mkv") return "video/x-matroska";
 		if (ext === "mp4" || ext === "m4v") return "video/mp4";
 		if (ext === "webm") return "video/webm";
@@ -850,7 +867,9 @@ function thumbHtml(obj) {
 			? `<span class="media-badge">Video</span>`
 			: kind === "image"
 				? `<span class="media-badge">Image</span>`
-				: "";
+				: kind === "html"
+					? `<span class="media-badge">HTML</span>`
+					: "";
 
 	if (obj.hasThumbnail && obj.thumbnailUrl) {
 		return `
@@ -918,6 +937,59 @@ function clearPlayerStage() {
 	playerStage.innerHTML = "";
 	playerNote.classList.add("hidden");
 	playerNote.textContent = "";
+	if (htmlBlobUrl) {
+		URL.revokeObjectURL(htmlBlobUrl);
+		htmlBlobUrl = null;
+	}
+}
+
+/**
+ * Fetch HTML with the session cookie, then show it via a blob: URL inside a sandboxed
+ * iframe (no allow-same-origin) so deck scripts/Blob videos work without touching Vybe auth.
+ */
+async function openHtmlViewer(obj) {
+	const url = mediaUrlFor(obj);
+	playerNote.textContent = "Loading HTML…";
+	playerNote.classList.remove("hidden");
+
+	const res = await fetch(url, { credentials: "same-origin" });
+	if (!res.ok) {
+		const data = await res.json().catch(() => ({}));
+		throw new Error(data.error || `Could not load HTML (${res.status})`);
+	}
+
+	const buffer = await res.arrayBuffer();
+	const blob = new Blob([buffer], { type: "text/html; charset=utf-8" });
+	const nextUrl = URL.createObjectURL(blob);
+
+	const iframe = document.createElement("iframe");
+	iframe.className = "html-viewer";
+	iframe.title = obj.name || obj.key || "HTML viewer";
+	iframe.src = nextUrl;
+	// No allow-same-origin: opaque origin — cannot read Vybe cookies/API.
+	iframe.setAttribute(
+		"sandbox",
+		"allow-scripts allow-forms allow-modals allow-popups allow-downloads",
+	);
+	iframe.setAttribute("referrerpolicy", "no-referrer");
+	iframe.setAttribute("allow", "autoplay; fullscreen");
+
+	if (htmlBlobUrl) {
+		URL.revokeObjectURL(htmlBlobUrl);
+		htmlBlobUrl = null;
+	}
+	playerStage.innerHTML = "";
+	htmlBlobUrl = nextUrl;
+	playerStage.appendChild(iframe);
+
+	const play = playability(obj);
+	if (play.note) {
+		playerNote.textContent = play.note;
+		playerNote.classList.remove("hidden");
+	} else {
+		playerNote.classList.add("hidden");
+		playerNote.textContent = "";
+	}
 }
 
 function showDownloadFallback(obj, message) {
@@ -931,6 +1003,14 @@ function showDownloadFallback(obj, message) {
 	playerNote.classList.remove("hidden");
 }
 
+function showPlayerModal() {
+	if (typeof playerModal.showModal === "function") {
+		playerModal.showModal();
+	} else {
+		playerModal.setAttribute("open", "");
+	}
+}
+
 function openPlayer(obj) {
 	activeObject = obj;
 	const play = playability(obj);
@@ -941,6 +1021,14 @@ function openPlayer(obj) {
 	playerDownload.href = url;
 	playerDownload.setAttribute("download", obj.name || obj.key);
 	clearPlayerStage();
+
+	if (play.mode === "html") {
+		showPlayerModal();
+		openHtmlViewer(obj).catch((err) => {
+			showDownloadFallback(obj, err.message || "Could not open this HTML file.");
+		});
+		return;
+	}
 
 	if (play.mode === "image") {
 		const img = document.createElement("img");
@@ -994,11 +1082,7 @@ function openPlayer(obj) {
 		showDownloadFallback(obj, "This file type isn’t previewable in the browser. Download to open it locally.");
 	}
 
-	if (typeof playerModal.showModal === "function") {
-		playerModal.showModal();
-	} else {
-		playerModal.setAttribute("open", "");
-	}
+	showPlayerModal();
 }
 
 function closePlayer() {
