@@ -24,6 +24,13 @@ Friend passwords are **not** Wrangler secrets — the owner sets them in the Fri
 3. Owner adds a friend (name + unique password + assigned files)
 4. Friend opens https://vybe.mottazen.com, enters their password, and only sees assigned files
 
+## HTML decks / offline packs
+
+**Open** on an uploaded `.html` / `.htm` file navigates the tab to `/api/objects/...` as a normal full page (`text/html`, session cookie required). No modal or iframe.
+
+- **Inlined media** (e.g. base64 in `window.CLIPS` decoded to Blob URLs) works when opening the HTML alone.
+- **Relative media** such as `clips/foo.mp4` resolves under `/api/objects/…` and will 404 unless those keys also exist in the bucket — prefer self-contained offline packs.
+
 ## Local
 
 ```bash

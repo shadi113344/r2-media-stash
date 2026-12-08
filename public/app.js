@@ -80,6 +80,7 @@ const VIDEO_EXT = new Set([
 	"3gp",
 ]);
 const IMAGE_EXT = new Set(["jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg"]);
+const HTML_EXT = new Set(["html", "htm"]);
 /** Extensions that Chromium/Firefox commonly refuse or struggle with in <video>. */
 const RISKY_VIDEO_EXT = new Set(["mkv", "avi", "mpeg", "mpg"]);
 
@@ -111,8 +112,9 @@ function extOf(name) {
 }
 
 function kindOf(obj) {
-	const type = (obj.contentType || "").toLowerCase();
+	const type = (obj.contentType || "").toLowerCase().split(";")[0].trim();
 	const ext = extOf(obj.name || obj.key);
+	if (type === "text/html" || type === "application/xhtml+xml" || HTML_EXT.has(ext)) return "html";
 	if (type.startsWith("image/") || IMAGE_EXT.has(ext)) return "image";
 	if (type.startsWith("video/") || VIDEO_EXT.has(ext)) return "video";
 	return "file";
@@ -142,9 +144,10 @@ function typeLabel(obj) {
 }
 
 function glyphFor(obj) {
+	const kind = kindOf(obj);
+	if (kind === "html") return "HTML";
 	const ext = extOf(obj.name || obj.key);
 	if (ext) return ext.slice(0, 4);
-	const kind = kindOf(obj);
 	if (kind === "video") return "VID";
 	if (kind === "image") return "IMG";
 	return "FILE";
@@ -158,6 +161,9 @@ function glyphFor(obj) {
 function playability(obj) {
 	const kind = kindOf(obj);
 	if (kind === "image") return { mode: "image", label: "View", badge: null, note: null };
+	if (kind === "html") {
+		return { mode: "html", label: "Open", badge: null, note: null };
+	}
 	if (kind !== "video") return { mode: "file", label: "Open", badge: null, note: null };
 
 	const type = (obj.contentType || "").toLowerCase();
@@ -463,8 +469,9 @@ class UploadController {
 	}
 
 	guessContentType(file) {
-		if (file.type) return file.type;
 		const ext = extOf(file.name);
+		if (HTML_EXT.has(ext)) return "text/html; charset=utf-8";
+		if (file.type) return file.type;
 		if (ext === "mkv") return "video/x-matroska";
 		if (ext === "mp4" || ext === "m4v") return "video/mp4";
 		if (ext === "webm") return "video/webm";
@@ -850,7 +857,9 @@ function thumbHtml(obj) {
 			? `<span class="media-badge">Video</span>`
 			: kind === "image"
 				? `<span class="media-badge">Image</span>`
-				: "";
+				: kind === "html"
+					? `<span class="media-badge">HTML</span>`
+					: "";
 
 	if (obj.hasThumbnail && obj.thumbnailUrl) {
 		return `
@@ -931,6 +940,14 @@ function showDownloadFallback(obj, message) {
 	playerNote.classList.remove("hidden");
 }
 
+function showPlayerModal() {
+	if (typeof playerModal.showModal === "function") {
+		playerModal.showModal();
+	} else {
+		playerModal.setAttribute("open", "");
+	}
+}
+
 function openPlayer(obj) {
 	activeObject = obj;
 	const play = playability(obj);
@@ -941,6 +958,12 @@ function openPlayer(obj) {
 	playerDownload.href = url;
 	playerDownload.setAttribute("download", obj.name || obj.key);
 	clearPlayerStage();
+
+	if (play.mode === "html") {
+		// Full-page navigation (session cookie sent). Not a modal/iframe.
+		window.location.assign(url);
+		return;
+	}
 
 	if (play.mode === "image") {
 		const img = document.createElement("img");
@@ -994,11 +1017,7 @@ function openPlayer(obj) {
 		showDownloadFallback(obj, "This file type isn’t previewable in the browser. Download to open it locally.");
 	}
 
-	if (typeof playerModal.showModal === "function") {
-		playerModal.showModal();
-	} else {
-		playerModal.setAttribute("open", "");
-	}
+	showPlayerModal();
 }
 
 function closePlayer() {
