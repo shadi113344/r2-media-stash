@@ -26,10 +26,10 @@ Friend passwords are **not** Wrangler secrets — the owner sets them in the Fri
 
 ## HTML decks / offline packs
 
-Uploaded `.html` / `.htm` files open with **Open** in a sandboxed viewer (blob URL + iframe without `allow-same-origin`). Direct `/api/objects/...` HTML responses use `Content-Type: text/html` and a CSP `sandbox` (also without `allow-same-origin`) so deck scripts cannot read Vybe session cookies.
+**Open** on an uploaded `.html` / `.htm` file navigates the tab to `/api/objects/...` as a normal full page (`text/html`, session cookie required). No modal or iframe.
 
 - **Inlined media** (e.g. base64 in `window.CLIPS` decoded to Blob URLs) works when opening the HTML alone.
-- **Relative media** such as `clips/foo.mp4` next to the HTML will not resolve in the viewer — either embed the media in the HTML, or upload/host those files under URLs the deck can reach.
+- **Relative media** such as `clips/foo.mp4` resolves under `/api/objects/…` and will 404 unless those keys also exist in the bucket — prefer self-contained offline packs.
 
 ## Local
 

@@ -24,14 +24,6 @@ const SIMPLE_UPLOAD_MAX_BYTES = 90 * 1024 * 1024;
 /** Soft guidance for clients — R2 multipart supports up to 10k parts. */
 const MULTIPART_PART_MAX_BYTES = 90 * 1024 * 1024;
 
-/**
- * HTML decks (e.g. offline practice packs with inlined base64 clips) must run scripts + Blob
- * URLs, but must NOT share Vybe's origin/cookies. CSP sandbox without allow-same-origin gives
- * a unique opaque origin even on top-level /api/objects/... navigation.
- */
-const HTML_VIEW_CSP =
-	"sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
-
 function extensionOf(name: string): string {
 	const base = name.split("/").pop() || name;
 	const i = base.lastIndexOf(".");
@@ -413,8 +405,8 @@ function applyObjectResponseHeaders(
 	const storedType = object.httpMetadata?.contentType ?? null;
 	const html = isHtmlObject(object.key, storedType, filename);
 	if (html) {
+		// Full-page Open navigates here as a normal same-origin document (session cookie already checked).
 		headers.set("Content-Type", "text/html; charset=utf-8");
-		headers.set("Content-Security-Policy", HTML_VIEW_CSP);
 	}
 
 	if (opts?.rangeLength != null && opts.rangeOffset != null && opts.totalSize != null) {
